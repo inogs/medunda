@@ -8,7 +8,7 @@ from typing import Any
 from typing import ClassVar
 from warnings import warn
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import NetcdfArchive
 from medunda.components.domain import Domain
 from medunda.components.frequencies import Frequency
 from medunda.components.variables import VariableDataset
@@ -189,7 +189,7 @@ class CMEMSProvider(Provider, ABC):
         domain: Domain,
         frequency: Frequency,
         main_path: Path,
-        data_files: Mapping[VarName, tuple[DataFile, ...]],
+        data_sources: Mapping[VarName, NetcdfArchive],
     ) -> None:
         """
         Downloads the data for the dataset.
@@ -197,12 +197,12 @@ class CMEMSProvider(Provider, ABC):
         This method downloads all the missing data files for the dataset.
         If a file already exists, it will not be downloaded again.
         """
-        for var_name, files in data_files.items():
+        for var_name, source in data_sources.items():
             LOGGER.debug(
                 'Downloading data for variable "%s": %s files will be '
                 "downloaded",
                 var_name,
-                len(files),
+                len(source.files),
             )
 
             product_id = self.search_for_product(
@@ -214,7 +214,7 @@ class CMEMSProvider(Provider, ABC):
                 product_id,
             )
 
-            for file in files:
+            for file in source.files:
                 # Ensure the path is relative to the main dir
                 if not file.path.is_absolute():
                     file_path = main_path / file.path

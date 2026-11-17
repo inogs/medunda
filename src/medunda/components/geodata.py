@@ -1,22 +1,24 @@
-import warnings
 from collections.abc import Iterable
 from datetime import datetime
 from logging import getLogger
 from os import PathLike
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
+from pydantic import model_validator
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import AnyDataSource
 from medunda.components.domain import ConcreteDomain
 from medunda.components.frequencies import Frequency
 from medunda.providers import get_provider
 from medunda.tools.lazy_imports import numpy as np
 from medunda.tools.lazy_imports import xr
 from medunda.tools.time_tables import split_by_month
+from medunda.tools.typing import Chunks
 from medunda.tools.typing import VarName
 
 LOGGER = getLogger(__name__)
@@ -30,20 +32,48 @@ class GeoDataCollection(BaseModel):
         domain: The domain associated with the dataset.
         start_date: The start date of the dataset.
         end_date: The end date of the dataset.
-        data_files: A dictionary mapping variable names to a tuple of files
-            that contain the data for that variable.
+        data_sources: A dictionary mapping each variable name to the source
+            that contains all the data of that variable.
         frequency: The frequency of the dataset.
         provider: The provider from which the data will be downloaded.
+        main_path: The "working dir" of the dataset, where the data files will
+            be stored.
     """
 
     domain: ConcreteDomain
     start_date: datetime
     end_date: datetime
-    data_files: dict[VarName, tuple[DataFile, ...]] = {}
+    data_sources: dict[VarName, AnyDataSource] = {}
     frequency: Frequency = Frequency.MONTHLY
     provider: str = "cmems"
     provider_config: Path | None = None
     main_path: Path = Field(default_factory=Path, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_old_format(cls, data: Any) -> Any:
+        # Without this check, pydantic would silently ignore the old field and
+        # the collection would be empty
+        if isinstance(data, dict) and "data_files" in data:
+            raise ValueError(
+                'The field "data_files" is not supported anymore: this '
+                "geodata collection was created by an old version of Medunda "
+                "and its JSON file must be generated again."
+            )
+        return data
+
+    @field_validator("data_sources")
+    @classmethod
+    def _check_source_variables(
+        cls, data_sources: dict[VarName, AnyDataSource]
+    ) -> dict[VarName, AnyDataSource]:
+        for var_name, source in data_sources.items():
+            if source.variable != var_name:
+                raise ValueError(
+                    f'The data source associated with variable "{var_name}" '
+                    f'contains variable "{source.variable}" instead.'
+                )
+        return data_sources
 
     @field_validator("provider_config")
     def validate_file_size(cls, file_path):
@@ -83,7 +113,7 @@ class GeoDataCollection(BaseModel):
             domain=self.domain,
             frequency=self.frequency,
             main_path=self.main_path,
-            data_files=self.data_files,
+            data_sources=self.data_sources,
         )
 
     def get_variables(self) -> tuple[VarName, ...]:
@@ -93,7 +123,7 @@ class GeoDataCollection(BaseModel):
         Returns:
             A tuple of variable names present in the dataset.
         """
-        return tuple(self.data_files.keys())
+        return tuple(self.data_sources.keys())
 
     def get_mask(self) -> "xr.Dataset":
         """
@@ -193,16 +223,14 @@ class GeoDataCollection(BaseModel):
             A dictionary mapping variable names to a tuple of file paths
         """
         return {
-            var_name: tuple(
-                self.main_path / data_file.path for data_file in data_files
-            )
-            for var_name, data_files in self.data_files.items()
+            var_name: source.get_paths(self.main_path)
+            for var_name, source in self.data_sources.items()
         }
 
     def get_data(
         self,
         variables: Iterable[VarName] | None = None,
-        chunks: dict | str | None = "auto",
+        chunks: Chunks = "auto",
     ) -> "xr.Dataset":
         """
         Returns an xarray Dataset for the specified variable.
@@ -210,7 +238,10 @@ class GeoDataCollection(BaseModel):
         Args:
             variables: An iterable of variable names (VarName) to include in the
                 dataset. If None, all variables in the dataset will be included.
-            chunks: The chunk size for the dataset.
+            chunks: The dask chunks of the dataset, as described in
+                `DataSource.get_data`. The same chunks are requested for every
+                variable, but the result is not unified: different variables
+                may have different chunks.
 
         Raises:
             ValueError: If no variables are specified.
@@ -228,50 +259,14 @@ class GeoDataCollection(BaseModel):
         if len(variables) == 0:
             raise ValueError("No variables specified for dataset retrieval.")
 
-        data_files = self.get_data_files()
-
-        def clean_longitude_zeros(xr_dataset: "xr.Dataset") -> "xr.Dataset":
-            # Fixing the 0 value of the longitude! There is a subtle bug in the
-            # Copernicus files: the value of the Greenwich meridian is
-            # 1.4387797e-13 for the physical files and 1.4210855e-13 in the
-            # biochemical ones. We need to put the same value before merging the
-            # datasets, otherwise this value will be repeated twice
-            var_longitude = xr_dataset.coords["longitude"]
-            greenwich_index = np.argmin(np.abs(var_longitude.values))
-            if var_longitude[greenwich_index].item() > 1e-6:
-                # This dataset does not contain the Greenwich meridian.
-                # We can skip this process
-                return xr_dataset
-            new_longitude = var_longitude.values.copy()
-            new_longitude[greenwich_index] = 0.0
-            return xr_dataset.assign_coords(
-                longitude=var_longitude.copy(data=new_longitude)
-            )
-
-        data_paths = []
-        for variable in variables:
-            LOGGER.debug('Processing variable "%s"', variable)
-            variable_data_files = data_files[variable]
-            LOGGER.debug(
-                "There are %s data files associated with variable %s",
-                len(variable_data_files),
-                variable,
-            )
-            data_paths.extend(variable_data_files)
-
-        LOGGER.debug("%s data file will be open", len(data_paths))
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="The specified chunks separate the stored chunks",
-            )
-            dataset_data = xr.open_mfdataset(
-                data_paths,
-                chunks=chunks,
-                preprocess=clean_longitude_zeros,
-                join="exact",
-            )
-        LOGGER.debug("All files have been opened and merged successfully")
+        datasets = [
+            self.data_sources[variable].get_data(self.main_path, chunks=chunks)
+            for variable in variables
+        ]
+        dataset_data = xr.merge(datasets, join="exact", compat="no_conflicts")
+        LOGGER.debug(
+            "All data sources have been opened and merged successfully"
+        )
 
         return dataset_data
 

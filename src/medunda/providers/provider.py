@@ -3,7 +3,7 @@ from abc import abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import NetcdfArchive
 from medunda.components.domain import Domain
 from medunda.components.frequencies import Frequency
 from medunda.components.variables import VariableDataset
@@ -63,7 +63,7 @@ class Provider(ABC):
         domain: Domain,
         frequency: Frequency,
         main_path: Path,
-        data_files: Mapping[VarName, tuple[DataFile, ...]],
+        data_sources: Mapping[VarName, NetcdfArchive],
     ) -> None:
         """
         Downloads the required data files.
@@ -72,9 +72,10 @@ class Provider(ABC):
             domain: The domain for which the files need to be downloaded.
             frequency: The temporal resolution of the data to download.
             main_path: The root directory where the files will be saved.
-            data_files: A mapping of each variable to the files that need to
-                be downloaded for that variable. If a `DataFile` contains a
-                relative path, it is interpreted as relative to `main_path`.
+            data_sources: A mapping of each variable to the archive that
+                contains the files that need to be downloaded for that
+                variable. If a file of the archive has a relative path, it is
+                interpreted as relative to `main_path`.
         """
         raise NotImplementedError
 

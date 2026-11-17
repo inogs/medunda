@@ -87,7 +87,7 @@ The downloaded files are saved inside the output directory, in a subdirectory fo
 
 ## The GeoDataCollection
 
-Before downloading the data, the downloader writes a file named `medunda_geodata_collection.json` inside the output directory. This file contains the description of a {py:class}`~medunda.components.geodata.GeoDataCollection`, i.e. all the information required to describe and identify the dataset: the domain, the time range, the frequency, the provider, and the list of the data files that compose the dataset.
+Before downloading the data, the downloader writes a file named `medunda_geodata_collection.json` inside the output directory. This file contains the description of a {py:class}`~medunda.components.geodata.GeoDataCollection`, i.e. all the information required to describe and identify the dataset: the domain, the time range, the frequency, the provider, and, for each variable, the data source that contains its data (i.e. the list of its NetCDF files).
 
 The directory containing this file is the Medunda dataset that is used as input by the **{ref}`reducerdoc`**.
 
@@ -109,21 +109,23 @@ The following is an example of the `medunda_geodata_collection.json` file genera
     },
     "start_date": "2010-01-01T00:00:00",
     "end_date": "2011-12-31T00:00:00",
-    "data_files": {
-        "thetao": [
-            {
-                "start_date": "2010-01-01T00:00:00",
-                "end_date": "2010-12-31T23:59:59",
-                "variable": "thetao",
-                "path": "thetao/monthly/AdriaticSea_thetao_monthly_2010-01-01--2010-12-31.nc"
-            },
-            {
-                "start_date": "2011-01-01T00:00:00",
-                "end_date": "2011-12-31T00:00:00",
-                "variable": "thetao",
-                "path": "thetao/monthly/AdriaticSea_thetao_monthly_2011-01-01--2011-12-31.nc"
-            }
-        ]
+    "data_sources": {
+        "thetao": {
+            "data_type": "netcdf_archive",
+            "variable": "thetao",
+            "files": [
+                {
+                    "start_date": "2010-01-01T00:00:00",
+                    "end_date": "2010-12-31T23:59:59",
+                    "path": "thetao/monthly/AdriaticSea_thetao_monthly_2010-01-01--2010-12-31.nc"
+                },
+                {
+                    "start_date": "2011-01-01T00:00:00",
+                    "end_date": "2011-12-31T00:00:00",
+                    "path": "thetao/monthly/AdriaticSea_thetao_monthly_2011-01-01--2011-12-31.nc"
+                }
+            ]
+        }
     },
     "frequency": "monthly",
     "provider": "cmems_global",
