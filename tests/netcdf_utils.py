@@ -9,9 +9,12 @@ import xarray as xr
 from medunda.components.data_files import NetcdfArchive
 from medunda.components.data_files import NetcdfFile
 from medunda.components.domain import RectangularDomain
+from medunda.components.frequencies import Frequency
+from medunda.components.geodata import GeoDataCollection
+from medunda.components.mesh_masks import DummyMeshMask
 
 DEPTH = np.array([0.5, 2.0, 5.0], dtype=np.float32)
-LATITUDE = np.array([42, 43, 44, 45], dtype=np.float32)
+LATITUDE = np.array([42, 43, 44, 45], dtype=np.float64)
 LONGITUDE = np.array([30, 30.5, 31, 31.5, 32], dtype=np.float64)
 
 DOMAIN = RectangularDomain.model_validate(
@@ -62,8 +65,18 @@ def make_dataset(
     return xr.Dataset({variable: (dims, values)}, coords=coords)
 
 
-def write_archive(main_path: Path, datasets, variable="thetao", encoding=None):
-    """Writes each dataset in a file and returns the related archive."""
+def write_archive(
+    main_path: Path,
+    datasets,
+    variable="thetao",
+    encoding=None,
+    mesh_mask=None,
+):
+    """
+    Writes each dataset in a file and returns the related archive.
+
+    If not submitted, the name of the mesh mask is the one of the variable.
+    """
     files = []
     for i, dataset in enumerate(datasets):
         path = Path(variable) / f"{i}.nc"
@@ -80,13 +93,18 @@ def write_archive(main_path: Path, datasets, variable="thetao", encoding=None):
                 path=path,
             )
         )
-    return NetcdfArchive(variable=variable, files=tuple(files))
+    return NetcdfArchive(
+        variable=variable,
+        mesh_mask=mesh_mask or variable,
+        files=tuple(files),
+    )
 
 
 def empty_archive(variable="thetao", n_files=2):
     """Returns an archive of files (one per day) that do not exist yet."""
     return NetcdfArchive(
         variable=variable,
+        mesh_mask=variable,
         files=tuple(
             NetcdfFile(
                 start_date=datetime(2025, 1, i + 1),
@@ -95,4 +113,25 @@ def empty_archive(variable="thetao", n_files=2):
             )
             for i in range(n_files)
         ),
+    )
+
+
+def make_collection(main_path, *archives, mesh_masks=None):
+    """
+    Returns a collection with the given archives.
+
+    If `mesh_masks` is not submitted, each variable has its own dummy mask.
+    """
+    if mesh_masks is None:
+        mesh_masks = {
+            a.mesh_mask: DummyMeshMask(variable=a.variable) for a in archives
+        }
+    return GeoDataCollection(
+        domain=DOMAIN,
+        start_date=datetime(2025, 1, 1),
+        end_date=datetime(2025, 1, 4),
+        data_sources={a.variable: a for a in archives},
+        mesh_masks=mesh_masks,
+        frequency=Frequency.DAILY,
+        main_path=main_path,
     )

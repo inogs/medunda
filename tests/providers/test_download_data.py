@@ -10,6 +10,7 @@ from netcdf_utils import make_dataset
 
 from medunda.components.frequencies import Frequency
 from medunda.providers import cmems
+from medunda.providers.cmems import CMEMSProviderGlobal
 from medunda.providers.cmems import CMEMSProviderMed
 from medunda.providers.local_reanalysis import LocalReanalysis
 from medunda.providers.tar_archive import TarArchiveProvider
@@ -150,3 +151,47 @@ def test_cmems_downloads_only_missing_files(fake_copernicus, tmp_path):
     assert len(fake_copernicus.calls) == 5
     assert fake_copernicus.calls[-1]["variables"] == ["so"]
     assert fake_copernicus.calls[-1]["start_datetime"].day == 2
+
+
+# Mesh masks
+
+
+def check_assignment(assignment, expected_masks, expected_variables):
+    masks = {k: m.variable for k, m in assignment.mesh_masks.items()}
+    assert masks == expected_masks
+    assert dict(assignment.variables) == expected_variables
+
+
+def test_default_mesh_masks(archive_provider):
+    check_assignment(
+        archive_provider.get_mesh_masks(["thetao", "so"], Frequency.DAILY),
+        {"thetao": "thetao", "so": "so"},
+        {"thetao": "thetao", "so": "so"},
+    )
+
+
+def test_cmems_mesh_masks(fake_copernicus):
+    variables = ["mlotst", "thetao", "chl", "so", "o2"]
+    check_assignment(
+        CMEMSProviderMed.create().get_mesh_masks(variables, Frequency.DAILY),
+        {"phys_2d": "mlotst", "phys": "thetao", "bgc": "chl"},
+        {
+            "mlotst": "phys_2d",
+            "thetao": "phys",
+            "chl": "bgc",
+            "so": "phys",
+            "o2": "bgc",
+        },
+    )
+
+
+@pytest.mark.parametrize("provider", [CMEMSProviderMed, CMEMSProviderGlobal])
+@pytest.mark.parametrize("frequency", [Frequency.DAILY, Frequency.MONTHLY])
+def test_cmems_mesh_masks_of_all_the_products(
+    fake_copernicus, provider, frequency
+):
+    provider = provider.create()
+    variables = [v.name for v in provider.available_variables(frequency)]
+    assignment = provider.get_mesh_masks(variables, frequency)
+    assert list(assignment.variables) == variables
+    assert set(assignment.variables.values()) == set(assignment.mesh_masks)

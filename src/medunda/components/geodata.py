@@ -4,6 +4,7 @@ from logging import getLogger
 from os import PathLike
 from pathlib import Path
 from typing import Any
+from typing import Self
 
 import yaml
 from pydantic import BaseModel
@@ -14,6 +15,8 @@ from pydantic import model_validator
 from medunda.components.data_files import AnyDataSource
 from medunda.components.domain import ConcreteDomain
 from medunda.components.frequencies import Frequency
+from medunda.components.mesh_masks import AnyMeshMask
+from medunda.components.mesh_masks import InvalidMeshMask
 from medunda.providers import get_provider
 from medunda.tools.lazy_imports import numpy as np
 from medunda.tools.lazy_imports import xr
@@ -34,6 +37,8 @@ class GeoDataCollection(BaseModel):
         end_date: The end date of the dataset.
         data_sources: A dictionary mapping each variable name to the source
             that contains all the data of that variable.
+        mesh_masks: The mesh masks that describe the grids of the variables,
+            identified by name. Each data source contains the name of its mask.
         frequency: The frequency of the dataset.
         provider: The provider from which the data will be downloaded.
         main_path: The "working dir" of the dataset, where the data files will
@@ -44,6 +49,7 @@ class GeoDataCollection(BaseModel):
     start_date: datetime
     end_date: datetime
     data_sources: dict[VarName, AnyDataSource] = {}
+    mesh_masks: dict[str, AnyMeshMask] = {}
     frequency: Frequency = Frequency.MONTHLY
     provider: str = "cmems"
     provider_config: Path | None = None
@@ -74,6 +80,23 @@ class GeoDataCollection(BaseModel):
                     f'contains variable "{source.variable}" instead.'
                 )
         return data_sources
+
+    @model_validator(mode="after")
+    def _check_mesh_masks(self) -> Self:
+        for var_name, source in self.data_sources.items():
+            if source.mesh_mask not in self.mesh_masks:
+                raise ValueError(
+                    f'Variable "{var_name}" uses the mesh mask '
+                    f'"{source.mesh_mask}", which is not defined.'
+                )
+        for mask_name, mask in self.mesh_masks.items():
+            for var_name in mask.get_reference_variables():
+                if var_name not in self.data_sources:
+                    raise ValueError(
+                        f'The mesh mask "{mask_name}" needs variable '
+                        f'"{var_name}", which is not in the collection.'
+                    )
+        return self
 
     @field_validator("provider_config")
     def validate_file_size(cls, file_path):
@@ -125,95 +148,46 @@ class GeoDataCollection(BaseModel):
         """
         return tuple(self.data_sources.keys())
 
-    def get_mask(self) -> "xr.Dataset":
+    def get_mesh_mask(self, variable: VarName) -> "xr.Dataset":
         """
-        Returns the mask dataset for the domain.
+        Returns the description of the grid of a variable.
 
-        The mask dataset contains the land-sea mask and other relevant
-        information for the domain.
+        Args:
+            variable: The name of one of the variables of the collection.
 
         Returns:
-            An xarray Dataset containing the mask data.
+            A dataset that contains the land-sea mask and the heights of the
+            cells, as described in `medunda.components.mesh_masks`.
+
+        Raises:
+            InvalidMeshMask: If the grid is not the one of the variable.
         """
-        LOGGER.debug("Retrieving mask for domain %s", self.domain.name)
+        source = self.data_sources[variable]
+        mask = self.mesh_masks[source.mesh_mask]
+        LOGGER.debug(
+            'Getting mesh mask "%s" for variable "%s"',
+            source.mesh_mask,
+            variable,
+        )
+        dataset = mask.get_dataset(self.main_path, self.data_sources)
 
-        data = self.get_data(chunks={"time": 1})
+        if variable not in mask.get_reference_variables():
+            # Different variables can share a mask only if they are defined on
+            # exactly the same grid
+            data = source.get_data(self.main_path, chunks={})[variable]
+            for dim in data.dims:
+                if dim == "time":
+                    continue
+                if dim not in dataset.coords or not np.array_equal(
+                    data[dim].values, dataset[dim].values
+                ):
+                    raise InvalidMeshMask(
+                        f'The mesh mask "{source.mesh_mask}" is not defined '
+                        f'on the grid of variable "{variable}": the '
+                        f'coordinate "{dim}" is different.'
+                    )
 
-        vars_3d = []
-        vars_2d = []
-        for var_name, var_data in data.variables.items():
-            if not (
-                "latitude" in var_data.dims and "longitude" in var_data.dims
-            ):
-                LOGGER.debug(
-                    'Variable "%s" does not have latitude and longitude '
-                    "dimensions, skipping it",
-                    var_name,
-                )
-                continue
-            LOGGER.debug(
-                'Found variable "%s" with latitude and longitude', var_name
-            )
-
-            if "depth" in var_data.dims:
-                LOGGER.debug(
-                    'Variable "%s" has depth dimension, treating it '
-                    "as a 3D var",
-                    var_name,
-                )
-                vars_3d.append(var_name)
-            else:
-                LOGGER.debug(
-                    'Variable "%s" does not have depth dimension, treating it '
-                    "as a 2D var",
-                    var_name,
-                )
-                vars_2d.append(var_name)
-
-        if len(vars_2d) == 0 and len(vars_3d) == 0:
-            raise ValueError(
-                "No valid variables found in the dataset for mask retrieval."
-            )
-
-        if len(vars_3d) > 0:
-            LOGGER.debug("Using 3D variables for mask: %s", vars_3d)
-            mask_var = vars_3d[0]
-        else:
-            LOGGER.debug("Using 2D variables for mask: %s", vars_2d)
-            mask_var = vars_2d[0]
-
-        LOGGER.debug("Generating mask file from variable %s", mask_var)
-        if "time" in data[mask_var].dims:
-            LOGGER.debug(
-                'Variable %s has a "time" dimension, using the first '
-                "time step for the mask",
-                mask_var,
-            )
-            var_frame = data[mask_var].isel(time=0).drop_vars("time").compute()
-        else:
-            LOGGER.debug(
-                'Variable "%s" does not have a time dimension, using '
-                "the variable directly",
-                mask_var,
-            )
-            var_frame = data[mask_var].compute()
-
-        # Ensure that the variable that we have read is aligned with the
-        # other parts of the datasets. In other words, if we have
-        # downloaded variables from different products, we must be sure
-        # that we are working on the grid obtained by intersecting the
-        # different products
-        # var_frame, _ = xr.align(var_frame, data, join="inner")
-
-        mask = np.ma.getmaskarray(var_frame.to_masked_array(copy=False))
-        mask_dims = var_frame.dims
-
-        # We invert (~) the mask, following the convention that True means
-        # water and False means land.
-        LOGGER.debug("Creating mask dataset for domain %s", self.domain.name)
-        mask = xr.Dataset({"tmask": (mask_dims, ~mask)}, coords=data.coords)
-
-        return mask
+        return dataset
 
     def get_data_files(self) -> dict[VarName, tuple[Path, ...]]:
         """

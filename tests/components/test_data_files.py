@@ -26,7 +26,7 @@ ADAPTER = TypeAdapter(AnyDataSource)
 
 def test_data_source_is_abstract():
     with pytest.raises(TypeError, match="abstract"):
-        DataSource(data_type="something", variable="thetao")
+        DataSource(data_type="something", variable="thetao", mesh_mask="x")
 
 
 def test_incomplete_subclass_is_abstract():
@@ -34,18 +34,18 @@ def test_incomplete_subclass_is_abstract():
         data_type: str = "incomplete"
 
     with pytest.raises(TypeError, match="abstract"):
-        Incomplete(variable="thetao")
+        Incomplete(variable="thetao", mesh_mask="x")
 
 
 def test_archive_needs_at_least_one_file():
     with pytest.raises(ValidationError, match="at least 1 item"):
-        NetcdfArchive(variable="thetao", files=())
+        NetcdfArchive(variable="thetao", mesh_mask="x", files=())
 
 
 def test_dates_do_not_depend_on_the_order_of_the_files():
     files = empty_archive(n_files=3).files
     archive = NetcdfArchive(
-        variable="thetao", files=(files[1], files[2], files[0])
+        variable="thetao", mesh_mask="x", files=(files[1], files[2], files[0])
     )
     assert archive.start_date == datetime(2025, 1, 1)
     assert archive.end_date == datetime(2025, 1, 3, 23, 59, 59)
@@ -63,6 +63,7 @@ def test_json_structure():
     assert content == {
         "data_type": "netcdf_archive",
         "variable": "thetao",
+        "mesh_mask": "thetao",
         "files": [
             {
                 "start_date": "2025-01-01T00:00:00",
@@ -92,6 +93,7 @@ def test_get_paths(tmp_path):
     absolute = tmp_path / "elsewhere" / "b.nc"
     archive = NetcdfArchive(
         variable="thetao",
+        mesh_mask="x",
         files=tuple(
             NetcdfFile(start_date=date, end_date=date, path=p)
             for p in (Path("a.nc"), absolute)
@@ -128,7 +130,7 @@ def test_read_absolute_paths(tmp_path):
     archive = write_archive(tmp_path, [expected])
     path = tmp_path / archive.files[0].path
     file = archive.files[0].model_copy(update={"path": path})
-    archive = NetcdfArchive(variable="thetao", files=(file,))
+    archive = NetcdfArchive(variable="thetao", mesh_mask="x", files=(file,))
     data = archive.get_data(Path("/this/path/does/not/exist"))
     xr.testing.assert_equal(data, expected)
 

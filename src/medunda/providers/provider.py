@@ -1,11 +1,14 @@
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Iterable
 from collections.abc import Mapping
 from pathlib import Path
 
 from medunda.components.data_files import NetcdfArchive
 from medunda.components.domain import Domain
 from medunda.components.frequencies import Frequency
+from medunda.components.mesh_masks import DummyMeshMask
+from medunda.components.mesh_masks import MeshMaskAssignment
 from medunda.components.variables import VariableDataset
 from medunda.tools.typing import VarName
 
@@ -78,6 +81,30 @@ class Provider(ABC):
                 interpreted as relative to `main_path`.
         """
         raise NotImplementedError
+
+    def get_mesh_masks(
+        self, variables: Iterable[VarName], frequency: Frequency
+    ) -> MeshMaskAssignment:
+        """
+        Chooses the mesh masks of the variables of a new collection.
+
+        This method is called before downloading the data. By default, the mask
+        of each variable is reconstructed from its own data: this is always
+        correct, but the providers that know which variables share the same grid
+        should override this method.
+
+        Args:
+            variables: The variables that will be downloaded.
+            frequency: The temporal resolution of the data to download.
+
+        Returns:
+            The mesh masks and their association with the variables.
+        """
+        variables = tuple(variables)
+        return MeshMaskAssignment(
+            mesh_masks={v: DummyMeshMask(variable=v) for v in variables},
+            variables={v: v for v in variables},
+        )
 
     def available_variables(self, frequency: Frequency) -> VariableDataset:
         """

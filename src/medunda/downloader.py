@@ -226,6 +226,9 @@ def download_data(
         )
         raise GeoDataCollectionAlreadyInitialized(error_msg)
 
+    # The provider knows on which grids its variables are defined
+    mask_assignment = provider.get_mesh_masks(variables, frequency)
+
     for variable in variables:
         # We save here the files that we download for this variable
         files_for_current_var: list[NetcdfFile] = []
@@ -250,7 +253,9 @@ def download_data(
             files_for_current_var.append(output_file)
 
         data_sources[variable] = NetcdfArchive(
-            variable=variable, files=tuple(files_for_current_var)
+            variable=variable,
+            mesh_mask=mask_assignment.variables[variable],
+            files=tuple(files_for_current_var),
         )
 
     # Create a GeoDataCollection object that will describe the data that we
@@ -261,6 +266,7 @@ def download_data(
         start_date=start,
         end_date=end,
         data_sources=data_sources,
+        mesh_masks=dict(mask_assignment.mesh_masks),
         frequency=frequency,
         provider=provider_class_name,
         provider_config=provider_config,

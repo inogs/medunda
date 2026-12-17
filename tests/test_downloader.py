@@ -9,6 +9,8 @@ from medunda.components import geodata
 from medunda.components.data_files import NetcdfArchive
 from medunda.components.frequencies import Frequency
 from medunda.components.geodata import GeoDataCollection
+from medunda.components.mesh_masks import DummyMeshMask
+from medunda.components.mesh_masks import MeshMaskAssignment
 
 
 class FakeProvider:
@@ -22,6 +24,12 @@ class FakeProvider:
 
     def available_variables(self, frequency):
         return ("thetao", "so")
+
+    def get_mesh_masks(self, variables, frequency):
+        return MeshMaskAssignment(
+            mesh_masks={"phys": DummyMeshMask(variable=variables[0])},
+            variables=dict.fromkeys(variables, "phys"),
+        )
 
     def download_data(self, domain, frequency, main_path, data_sources):
         FakeProvider.received = dict(data_sources)
@@ -67,6 +75,14 @@ def test_one_archive_per_variable(download, tmp_path, split_by, n_files):
         assert paths[variable] == source.get_paths(tmp_path)
 
     assert FakeProvider.received == sources
+
+
+def test_mesh_masks_are_saved(download, tmp_path):
+    download("year")
+    collection = GeoDataCollection.read_from_disk(tmp_path)
+    assert collection.mesh_masks == {"phys": DummyMeshMask(variable="thetao")}
+    for source in collection.data_sources.values():
+        assert source.mesh_mask == "phys"
 
 
 def test_existing_collection_is_not_overwritten(download):

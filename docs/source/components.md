@@ -16,4 +16,8 @@
 .. autoclass:: medunda.components.data_files.NetcdfFile
    :members:
    :show-inheritance:
+
+.. automodule:: medunda.components.mesh_masks
+   :members:
+   :show-inheritance:
 ```

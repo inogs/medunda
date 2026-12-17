@@ -87,7 +87,7 @@ The downloaded files are saved inside the output directory, in a subdirectory fo
 
 ## The GeoDataCollection
 
-Before downloading the data, the downloader writes a file named `medunda_geodata_collection.json` inside the output directory. This file contains the description of a {py:class}`~medunda.components.geodata.GeoDataCollection`, i.e. all the information required to describe and identify the dataset: the domain, the time range, the frequency, the provider, and, for each variable, the data source that contains its data (i.e. the list of its NetCDF files).
+Before downloading the data, the downloader writes a file named `medunda_geodata_collection.json` inside the output directory. This file contains the description of a {py:class}`~medunda.components.geodata.GeoDataCollection`, i.e. all the information required to describe and identify the dataset: the domain, the time range, the frequency, the provider, and, for each variable, the data source that contains its data (i.e. the list of its NetCDF files) and the mesh mask that describes its grid.
 
 The directory containing this file is the Medunda dataset that is used as input by the **{ref}`reducerdoc`**.
 
@@ -113,6 +113,7 @@ The following is an example of the `medunda_geodata_collection.json` file genera
         "thetao": {
             "data_type": "netcdf_archive",
             "variable": "thetao",
+            "mesh_mask": "phys",
             "files": [
                 {
                     "start_date": "2010-01-01T00:00:00",
@@ -125,6 +126,12 @@ The following is an example of the `medunda_geodata_collection.json` file genera
                     "path": "thetao/monthly/AdriaticSea_thetao_monthly_2011-01-01--2011-12-31.nc"
                 }
             ]
+        }
+    },
+    "mesh_masks": {
+        "phys": {
+            "mask_type": "dummy",
+            "variable": "thetao"
         }
     },
     "frequency": "monthly",

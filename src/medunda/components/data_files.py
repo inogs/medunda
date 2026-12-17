@@ -36,10 +36,14 @@ class DataSource(BaseModel, ABC):
     Attributes:
         data_type: A string that identifies the concrete type of the source.
         variable: The name of the variable contained in the source.
+        mesh_mask: The name of the mesh mask that describes the grid of the
+            variable, among the ones of the collection that contains this
+            source.
     """
 
     data_type: str
     variable: VarName
+    mesh_mask: str
 
     @property
     @abstractmethod

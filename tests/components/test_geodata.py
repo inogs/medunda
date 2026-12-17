@@ -7,25 +7,16 @@ import xarray as xr
 from netcdf_utils import DOMAIN
 from netcdf_utils import LATITUDE
 from netcdf_utils import empty_archive
+from netcdf_utils import make_collection
 from netcdf_utils import make_dataset
 from netcdf_utils import write_archive
 from pydantic import ValidationError
 
-from medunda.components.frequencies import Frequency
 from medunda.components.geodata import GeoDataCollection
+from medunda.components.mesh_masks import DummyMeshMask
+from medunda.components.mesh_masks import InvalidMeshMask
 
 JSON_NAME = "medunda_geodata_collection.json"
-
-
-def make_collection(main_path, *archives):
-    return GeoDataCollection(
-        domain=DOMAIN,
-        start_date=datetime(2025, 1, 1),
-        end_date=datetime(2025, 1, 4),
-        data_sources={a.variable: a for a in archives},
-        frequency=Frequency.DAILY,
-        main_path=main_path,
-    )
 
 
 @pytest.fixture
@@ -126,21 +117,86 @@ def test_chunks_are_not_unified(collection):
     assert data.unify_chunks().chunks["time"] == (2, 2)
 
 
-def test_get_mask(collection):
-    mask = collection.get_mask()["tmask"]
-    assert mask.dims == ("depth", "latitude", "longitude")
-    assert not mask[:, 0, 0].any()
-    assert mask.sum() == mask.size - mask.sizes["depth"]
+# Mesh masks
 
 
-def test_get_mask_2d(tmp_path):
-    dataset = make_dataset("mlotst", with_depth=False)
-    collection = make_collection(
-        tmp_path, write_archive(tmp_path, [dataset], "mlotst")
+def test_get_mesh_mask_of_every_variable(collection):
+    assert set(collection.get_mesh_mask("thetao")) == {
+        "tmask",
+        "tmask_2d",
+        "e3t",
+    }
+    assert set(collection.get_mesh_mask("mlotst")) == {"tmask_2d"}
+
+
+def test_get_mesh_mask_of_unknown_variable(collection):
+    with pytest.raises(KeyError, match="chl"):
+        collection.get_mesh_mask("chl")
+
+
+def test_mask_of_2d_variable_does_not_depend_on_3d_ones(tmp_path):
+    mlotst = write_archive(
+        tmp_path, [make_dataset("mlotst", with_depth=False)], "mlotst"
     )
-    mask = collection.get_mask()["tmask"]
-    assert mask.dims == ("latitude", "longitude")
-    assert mask.sum() == mask.size - 1
+    # This variable has a different land
+    thetao_data = make_dataset("thetao")
+    thetao_data["thetao"][..., 1, 1] = np.nan
+    thetao = write_archive(tmp_path, [thetao_data], "thetao")
+
+    alone = make_collection(tmp_path, mlotst).get_mesh_mask("mlotst")
+    together = make_collection(tmp_path, thetao, mlotst).get_mesh_mask(
+        "mlotst"
+    )
+    xr.testing.assert_identical(alone, together)
+
+
+def test_shared_mesh_mask(tmp_path):
+    archives = [
+        write_archive(tmp_path, [make_dataset(v)], v, mesh_mask="phys")
+        for v in ("thetao", "so")
+    ]
+    collection = make_collection(
+        tmp_path,
+        *archives,
+        mesh_masks={"phys": DummyMeshMask(variable="thetao")},
+    )
+    xr.testing.assert_identical(
+        collection.get_mesh_mask("so"), collection.get_mesh_mask("thetao")
+    )
+
+
+@pytest.mark.parametrize("reference_is_3d", [True, False])
+def test_shared_mesh_mask_on_wrong_grid(tmp_path, reference_is_3d):
+    if reference_is_3d:
+        reference = make_dataset("thetao", latitude=LATITUDE + 0.25)
+    else:
+        reference = make_dataset("thetao", with_depth=False)
+    collection = make_collection(
+        tmp_path,
+        write_archive(tmp_path, [reference], "thetao", mesh_mask="phys"),
+        write_archive(tmp_path, [make_dataset("so")], "so", mesh_mask="phys"),
+        mesh_masks={"phys": DummyMeshMask(variable="thetao")},
+    )
+    wrong_coord = "latitude" if reference_is_3d else "depth"
+    with pytest.raises(InvalidMeshMask, match=wrong_coord):
+        collection.get_mesh_mask("so")
+
+
+def test_undefined_mesh_mask_is_rejected(tmp_path):
+    with pytest.raises(ValidationError, match='"thetao", which is not def'):
+        make_collection(tmp_path, empty_archive("thetao"), mesh_masks={})
+
+
+def test_mesh_mask_with_missing_reference_is_rejected(tmp_path):
+    with pytest.raises(ValidationError, match='needs variable "so"'):
+        make_collection(
+            tmp_path,
+            empty_archive("thetao"),
+            mesh_masks={"thetao": DummyMeshMask(variable="so")},
+        )
+
+
+# Serialization
 
 
 def test_get_data_files(collection, tmp_path):
