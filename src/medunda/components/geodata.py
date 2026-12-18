@@ -1,22 +1,27 @@
-import warnings
 from collections.abc import Iterable
 from datetime import datetime
 from logging import getLogger
 from os import PathLike
 from pathlib import Path
+from typing import Any
+from typing import Self
 
 import yaml
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
+from pydantic import model_validator
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import AnyDataSource
+from medunda.components.domain import ConcreteDomain
 from medunda.components.frequencies import Frequency
-from medunda.domains.domain import ConcreteDomain
+from medunda.components.mesh_masks import AnyMeshMask
+from medunda.components.mesh_masks import InvalidMeshMask
 from medunda.providers import get_provider
 from medunda.tools.lazy_imports import numpy as np
 from medunda.tools.lazy_imports import xr
 from medunda.tools.time_tables import split_by_month
+from medunda.tools.typing import Chunks
 from medunda.tools.typing import VarName
 
 LOGGER = getLogger(__name__)
@@ -30,20 +35,68 @@ class GeoDataCollection(BaseModel):
         domain: The domain associated with the dataset.
         start_date: The start date of the dataset.
         end_date: The end date of the dataset.
-        data_files: A dictionary mapping variable names to a tuple of files
-            that contain the data for that variable.
+        data_sources: A dictionary mapping each variable name to the source
+            that contains all the data of that variable.
+        mesh_masks: The mesh masks that describe the grids of the variables,
+            identified by name. Each data source contains the name of its mask.
         frequency: The frequency of the dataset.
         provider: The provider from which the data will be downloaded.
+        main_path: The "working dir" of the dataset, where the data files will
+            be stored.
     """
 
     domain: ConcreteDomain
     start_date: datetime
     end_date: datetime
-    data_files: dict[VarName, tuple[DataFile, ...]] = {}
+    data_sources: dict[VarName, AnyDataSource] = {}
+    mesh_masks: dict[str, AnyMeshMask] = {}
     frequency: Frequency = Frequency.MONTHLY
     provider: str = "cmems"
     provider_config: Path | None = None
     main_path: Path = Field(default_factory=Path, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_old_format(cls, data: Any) -> Any:
+        # Without this check, pydantic would silently ignore the old field and
+        # the collection would be empty
+        if isinstance(data, dict) and "data_files" in data:
+            raise ValueError(
+                'The field "data_files" is not supported anymore: this '
+                "geodata collection was created by an old version of Medunda "
+                "and its JSON file must be generated again."
+            )
+        return data
+
+    @field_validator("data_sources")
+    @classmethod
+    def _check_source_variables(
+        cls, data_sources: dict[VarName, AnyDataSource]
+    ) -> dict[VarName, AnyDataSource]:
+        for var_name, source in data_sources.items():
+            if source.variable != var_name:
+                raise ValueError(
+                    f'The data source associated with variable "{var_name}" '
+                    f'contains variable "{source.variable}" instead.'
+                )
+        return data_sources
+
+    @model_validator(mode="after")
+    def _check_mesh_masks(self) -> Self:
+        for var_name, source in self.data_sources.items():
+            if source.mesh_mask not in self.mesh_masks:
+                raise ValueError(
+                    f'Variable "{var_name}" uses the mesh mask '
+                    f'"{source.mesh_mask}", which is not defined.'
+                )
+        for mask_name, mask in self.mesh_masks.items():
+            for var_name in mask.get_reference_variables():
+                if var_name not in self.data_sources:
+                    raise ValueError(
+                        f'The mesh mask "{mask_name}" needs variable '
+                        f'"{var_name}", which is not in the collection.'
+                    )
+        return self
 
     @field_validator("provider_config")
     def validate_file_size(cls, file_path):
@@ -83,7 +136,7 @@ class GeoDataCollection(BaseModel):
             domain=self.domain,
             frequency=self.frequency,
             main_path=self.main_path,
-            data_files=self.data_files,
+            data_sources=self.data_sources,
         )
 
     def get_variables(self) -> tuple[VarName, ...]:
@@ -93,97 +146,48 @@ class GeoDataCollection(BaseModel):
         Returns:
             A tuple of variable names present in the dataset.
         """
-        return tuple(self.data_files.keys())
+        return tuple(self.data_sources.keys())
 
-    def get_mask(self) -> "xr.Dataset":
+    def get_mesh_mask(self, variable: VarName) -> "xr.Dataset":
         """
-        Returns the mask dataset for the domain.
+        Returns the description of the grid of a variable.
 
-        The mask dataset contains the land-sea mask and other relevant
-        information for the domain.
+        Args:
+            variable: The name of one of the variables of the collection.
 
         Returns:
-            An xarray Dataset containing the mask data.
+            A dataset that contains the land-sea mask and the heights of the
+            cells, as described in `medunda.components.mesh_masks`.
+
+        Raises:
+            InvalidMeshMask: If the grid is not the one of the variable.
         """
-        LOGGER.debug("Retrieving mask for domain %s", self.domain.name)
+        source = self.data_sources[variable]
+        mask = self.mesh_masks[source.mesh_mask]
+        LOGGER.debug(
+            'Getting mesh mask "%s" for variable "%s"',
+            source.mesh_mask,
+            variable,
+        )
+        dataset = mask.get_dataset(self.main_path, self.data_sources)
 
-        data = self.get_data(chunks={"time": 1})
+        if variable not in mask.get_reference_variables():
+            # Different variables can share a mask only if they are defined on
+            # exactly the same grid
+            data = source.get_data(self.main_path, chunks={})[variable]
+            for dim in data.dims:
+                if dim == "time":
+                    continue
+                if dim not in dataset.coords or not np.array_equal(
+                    data[dim].values, dataset[dim].values
+                ):
+                    raise InvalidMeshMask(
+                        f'The mesh mask "{source.mesh_mask}" is not defined '
+                        f'on the grid of variable "{variable}": the '
+                        f'coordinate "{dim}" is different.'
+                    )
 
-        vars_3d = []
-        vars_2d = []
-        for var_name, var_data in data.variables.items():
-            if not (
-                "latitude" in var_data.dims and "longitude" in var_data.dims
-            ):
-                LOGGER.debug(
-                    'Variable "%s" does not have latitude and longitude '
-                    "dimensions, skipping it",
-                    var_name,
-                )
-                continue
-            LOGGER.debug(
-                'Found variable "%s" with latitude and longitude', var_name
-            )
-
-            if "depth" in var_data.dims:
-                LOGGER.debug(
-                    'Variable "%s" has depth dimension, treating it '
-                    "as a 3D var",
-                    var_name,
-                )
-                vars_3d.append(var_name)
-            else:
-                LOGGER.debug(
-                    'Variable "%s" does not have depth dimension, treating it '
-                    "as a 2D var",
-                    var_name,
-                )
-                vars_2d.append(var_name)
-
-        if len(vars_2d) == 0 and len(vars_3d) == 0:
-            raise ValueError(
-                "No valid variables found in the dataset for mask retrieval."
-            )
-
-        if len(vars_3d) > 0:
-            LOGGER.debug("Using 3D variables for mask: %s", vars_3d)
-            mask_var = vars_3d[0]
-        else:
-            LOGGER.debug("Using 2D variables for mask: %s", vars_2d)
-            mask_var = vars_2d[0]
-
-        LOGGER.debug("Generating mask file from variable %s", mask_var)
-        if "time" in data[mask_var].dims:
-            LOGGER.debug(
-                'Variable %s has a "time" dimension, using the first '
-                "time step for the mask",
-                mask_var,
-            )
-            var_frame = data[mask_var].isel(time=0).drop_vars("time").compute()
-        else:
-            LOGGER.debug(
-                'Variable "%s" does not have a time dimension, using '
-                "the variable directly",
-                mask_var,
-            )
-            var_frame = data[mask_var].compute()
-
-        # Ensure that the variable that we have read is aligned with the
-        # other parts of the datasets. In other words, if we have
-        # downloaded variables from different products, we must be sure
-        # that we are working on the grid obtained by intersecting the
-        # different products
-        # var_frame, _ = xr.align(var_frame, data, join="inner")
-
-        mask = np.ma.getmaskarray(var_frame.to_masked_array(copy=False))
-        mask_dims = var_frame.dims
-
-        # We invert (~) the mask, following the convention that True means
-        # water and False means land.
-        LOGGER.debug("Creating mask dataset for domain %s", self.domain.name)
-        mask = xr.Dataset({"tmask": (mask_dims, ~mask)}, coords=data.coords)
-
-        return mask
+        return dataset
 
     def get_data_files(self) -> dict[VarName, tuple[Path, ...]]:
         """
@@ -193,16 +197,14 @@ class GeoDataCollection(BaseModel):
             A dictionary mapping variable names to a tuple of file paths
         """
         return {
-            var_name: tuple(
-                self.main_path / data_file.path for data_file in data_files
-            )
-            for var_name, data_files in self.data_files.items()
+            var_name: source.get_paths(self.main_path)
+            for var_name, source in self.data_sources.items()
         }
 
     def get_data(
         self,
         variables: Iterable[VarName] | None = None,
-        chunks: dict | str | None = "auto",
+        chunks: Chunks = "auto",
     ) -> "xr.Dataset":
         """
         Returns an xarray Dataset for the specified variable.
@@ -210,7 +212,10 @@ class GeoDataCollection(BaseModel):
         Args:
             variables: An iterable of variable names (VarName) to include in the
                 dataset. If None, all variables in the dataset will be included.
-            chunks: The chunk size for the dataset.
+            chunks: The dask chunks of the dataset, as described in
+                `DataSource.get_data`. The same chunks are requested for every
+                variable, but the result is not unified: different variables
+                may have different chunks.
 
         Raises:
             ValueError: If no variables are specified.
@@ -228,50 +233,14 @@ class GeoDataCollection(BaseModel):
         if len(variables) == 0:
             raise ValueError("No variables specified for dataset retrieval.")
 
-        data_files = self.get_data_files()
-
-        def clean_longitude_zeros(xr_dataset: "xr.Dataset") -> "xr.Dataset":
-            # Fixing the 0 value of the longitude! There is a subtle bug in the
-            # Copernicus files: the value of the Greenwich meridian is
-            # 1.4387797e-13 for the physical files and 1.4210855e-13 in the
-            # biochemical ones. We need to put the same value before merging the
-            # datasets, otherwise this value will be repeated twice
-            var_longitude = xr_dataset.coords["longitude"]
-            greenwich_index = np.argmin(np.abs(var_longitude.values))
-            if var_longitude[greenwich_index].item() > 1e-6:
-                # This dataset does not contain the Greenwich meridian.
-                # We can skip this process
-                return xr_dataset
-            new_longitude = var_longitude.values.copy()
-            new_longitude[greenwich_index] = 0.0
-            return xr_dataset.assign_coords(
-                longitude=var_longitude.copy(data=new_longitude)
-            )
-
-        data_paths = []
-        for variable in variables:
-            LOGGER.debug('Processing variable "%s"', variable)
-            variable_data_files = data_files[variable]
-            LOGGER.debug(
-                "There are %s data files associated with variable %s",
-                len(variable_data_files),
-                variable,
-            )
-            data_paths.extend(variable_data_files)
-
-        LOGGER.debug("%s data file will be open", len(data_paths))
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="The specified chunks separate the stored chunks",
-            )
-            dataset_data = xr.open_mfdataset(
-                data_paths,
-                chunks=chunks,
-                preprocess=clean_longitude_zeros,
-                join="exact",
-            )
-        LOGGER.debug("All files have been opened and merged successfully")
+        datasets = [
+            self.data_sources[variable].get_data(self.main_path, chunks=chunks)
+            for variable in variables
+        ]
+        dataset_data = xr.merge(datasets, join="exact", compat="no_conflicts")
+        LOGGER.debug(
+            "All data sources have been opened and merged successfully"
+        )
 
         return dataset_data
 

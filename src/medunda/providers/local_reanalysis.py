@@ -8,11 +8,11 @@ from typing import Literal
 import yaml
 
 import medunda.tools.lazy_imports.bitsea.mask as bitsea
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import NetcdfArchive
+from medunda.components.domain import Domain
 from medunda.components.frequencies import Frequency
 from medunda.components.variables import Variable
 from medunda.components.variables import VariableDataset
-from medunda.domains.domain import Domain
 from medunda.providers.provider import Provider
 from medunda.tools.lazy_imports import netCDF4
 from medunda.tools.lazy_imports import np
@@ -163,7 +163,7 @@ class LocalReanalysis(Provider):
         domain: Domain,
         frequency: Frequency,
         main_path: Path,
-        data_files: Mapping[VarName, tuple[DataFile, ...]],
+        data_sources: Mapping[VarName, NetcdfArchive],
     ) -> None:
         # Get the current meshmask
         LOGGER.debug("Getting meshmask")
@@ -197,13 +197,11 @@ class LocalReanalysis(Provider):
 
         # Here we skip files that are already downloaded; to_be_downloaded is
         # a dictionary where the keys are the variable names and the values
-        # are lists of files that must be downloaded for that variable. It has
-        # the same structure as data_files, but only with the files that must
-        # be downloaded.
+        # are lists of files that must be downloaded for that variable.
         to_be_downloaded = {}
-        for var_name, var_files in data_files.items():
+        for var_name, source in data_sources.items():
             to_be_downloaded[var_name] = [
-                f for f in var_files if not (main_path / f.path).exists()
+                f for f in source.files if not (main_path / f.path).exists()
             ]
         total_downloads = sum(
             len(files) for files in to_be_downloaded.values()

@@ -7,7 +7,7 @@ Domains are used to restrict oceanographic datasets to a specific geographical a
 A domain can also optionally include minimum and maximum depth constraints.
 
 ```{eval-rst}
-.. autoclass:: medunda.domains.domain.Domain
+.. autoclass:: medunda.components.domain.Domain
    :members:
    :show-inheritance:
 ```
@@ -19,7 +19,7 @@ Medunda supports rectangular, polygonal, and multipolygonal domains. Domains can
 A rectangular domain is defined by minimum and maximum latitude and longitude values. It can optionally include minimum and maximum depth constraints.
 
 ```{eval-rst}
-.. autoclass:: medunda.domains.domain.RectangularDomain
+.. autoclass:: medunda.components.domain.RectangularDomain
    :members:
    :show-inheritance:
 ```
@@ -42,7 +42,7 @@ depth:
 ## PolygonalDomain
 
 ```{eval-rst}
-.. autoclass:: medunda.domains.domain.PolygonalDomain
+.. autoclass:: medunda.components.domain.PolygonalDomain
    :members:
    :show-inheritance:
 ```
@@ -57,7 +57,7 @@ WKT,nome,descrizione
 ## MultiPolygonalDomain
 
 ```{eval-rst}
-.. autoclass:: medunda.domains.domain.MultiPolygonalDomain
+.. autoclass:: medunda.components.domain.MultiPolygonalDomain
    :members:
    :show-inheritance:
 ```
@@ -67,7 +67,7 @@ WKT,nome,descrizione
 Creates a domain from a predefined *bit.sea* basin identified by its UUID. This allows basin definitions to be directly incorporated into Medunda workflows.
 
 ```{eval-rst}
-.. autofunction:: medunda.domains.domain.domain_from_basin
+.. autofunction:: medunda.components.domain.domain_from_basin
 ```
 
 Example:
@@ -85,7 +85,7 @@ geometry:
 Reads a shapefile stored in a ZIP archive and extracts the selected feature. The resulting geometry can be used to define a domain.
 
 ```{eval-rst}
-.. autofunction:: medunda.domains.domain.read_zipped_shapefile
+.. autofunction:: medunda.components.domain.read_zipped_shapefile
 ```
 
 Example:
@@ -108,7 +108,7 @@ depth:
 Creates a domain from a YAML configuration file. The definition can specify the geometry and optional depth constraints.
 
 ```{eval-rst}
-.. autofunction:: medunda.domains.domain.read_domain_from_yaml
+.. autofunction:: medunda.components.domain.read_domain_from_yaml
 ```
 
 ## domain_from_string
@@ -116,5 +116,5 @@ Creates a domain from a YAML configuration file. The definition can specify the 
 Creates a domain from its string representation. It provides a convenient way to construct domains from textual specifications.
 
 ```{eval-rst}
-.. autofunction:: medunda.domains.domain.domain_from_string
+.. autofunction:: medunda.components.domain.domain_from_string
 ```

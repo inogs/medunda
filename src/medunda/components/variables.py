@@ -30,6 +30,7 @@ class Variable:
             used.
         cmap: The colormap specification. Can be a string name or None
             (uses default colormap).
+        is_2d: Whether the variable does not depend on the depth.
 
     Raises:
         ValueError: If attempting to create a variable with a name that already exists,
@@ -39,6 +40,7 @@ class Variable:
     name: VarName
     label: str | None = None
     cmap: str | None = None
+    is_2d: bool = False
 
     _variables: ClassVar[dict[VarName, "Variable"]] = {}
 
@@ -116,6 +118,7 @@ Variable(
     "bottomT",
     label="Sea water potential temperature at sea floor",
     cmap="cmo:thermal",
+    is_2d=True,
 )
 Variable("so", label="Practical Salinity", cmap="viridis")
 Variable("o2", label="Dissolved Oxygen", cmap="cmo:deep")
@@ -123,7 +126,7 @@ Variable("chl", label="Chlorophyll-a", cmap="cmo:algae")
 Variable("nppv", label="Net Primary Production", cmap="cmo:matter")
 Variable("uo", label="Zonal Velocity", cmap="cmo:balance")
 Variable("vo", label="Meridional Velocity", cmap="cmo:balance")
-Variable("mlotst", label="Mixed Layer Depth", cmap="cmo:deep")
+Variable("mlotst", label="Mixed Layer Depth", cmap="cmo:deep", is_2d=True)
 Variable("ph", label="pH", cmap="cmo:balance")
 Variable(
     "no3", label="Concentration of nitrate in sea water", cmap="cmo:matter"

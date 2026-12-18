@@ -17,12 +17,13 @@ from datetime import datetime
 from pathlib import Path
 from sys import exit as sys_exit
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import NetcdfArchive
+from medunda.components.data_files import NetcdfFile
+from medunda.components.domain import ConcreteDomain
+from medunda.components.domain import domain_from_string
 from medunda.components.frequencies import Frequency
 from medunda.components.geodata import GeoDataCollection
 from medunda.components.variables import VariableDataset
-from medunda.domains.domain import ConcreteDomain
-from medunda.domains.domain import domain_from_string
 from medunda.providers import PROVIDERS
 from medunda.providers import get_provider
 from medunda.tools.argparse_utils import date_from_str
@@ -211,9 +212,8 @@ def download_data(
         raise ValueError(f"Output directory {output_dir} is not a directory")
 
     # We want to prepare a GeoDataCollection object that will contain the path
-    # of all the
-    # files that we will download.
-    downloaded_files: dict[VarName, tuple[DataFile, ...]] = {}
+    # of all the files that we will download.
+    data_sources: dict[VarName, NetcdfArchive] = {}
 
     # Dataset file
     dataset_file = output_dir / "medunda_geodata_collection.json"
@@ -226,9 +226,12 @@ def download_data(
         )
         raise GeoDataCollectionAlreadyInitialized(error_msg)
 
+    # The provider knows on which grids its variables are defined
+    mask_assignment = provider.get_mesh_masks(variables, frequency)
+
     for variable in variables:
         # We save here the files that we download for this variable
-        files_for_current_var: list[DataFile] = []
+        files_for_current_var: list[NetcdfFile] = []
 
         var_output_dir = Path(variable) / str(frequency)
 
@@ -242,15 +245,18 @@ def download_data(
             )
 
             output_file_path = var_output_dir / output_file_name
-            output_file = DataFile(
+            output_file = NetcdfFile(
                 start_date=start_date,
                 end_date=end_date,
-                variable=variable,
                 path=output_file_path,
             )
             files_for_current_var.append(output_file)
 
-        downloaded_files[variable] = tuple(files_for_current_var)
+        data_sources[variable] = NetcdfArchive(
+            variable=variable,
+            mesh_mask=mask_assignment.variables[variable],
+            files=tuple(files_for_current_var),
+        )
 
     # Create a GeoDataCollection object that will describe the data that we
     # are going
@@ -259,7 +265,8 @@ def download_data(
         domain=domain,
         start_date=start,
         end_date=end,
-        data_files=downloaded_files,
+        data_sources=data_sources,
+        mesh_masks=dict(mask_assignment.mesh_masks),
         frequency=frequency,
         provider=provider_class_name,
         provider_config=provider_config,

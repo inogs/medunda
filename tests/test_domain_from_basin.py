@@ -1,9 +1,9 @@
 import numpy as np
 import xarray as xr
 
-from medunda.domains.domain import MultiPolygonalDomain
-from medunda.domains.domain import PolygonalDomain
-from medunda.domains.domain import domain_from_basin
+from medunda.components.domain import MultiPolygonalDomain
+from medunda.components.domain import PolygonalDomain
+from medunda.components.domain import domain_from_basin
 
 
 class FakeSimpleBasin:
@@ -51,7 +51,7 @@ def test_domain_from_basin_expands_nested_composed_basins(monkeypatch):
         return root
 
     monkeypatch.setattr(
-        "medunda.domains.domain.bitsea_basin.Basin.load_from_uuid",
+        "medunda.components.domain.bitsea_basin.Basin.load_from_uuid",
         fake_load_from_uuid,
     )
 

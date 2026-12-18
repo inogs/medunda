@@ -535,7 +535,7 @@ class BottomCellMap:
             "Reading the mask of the GeoDataCollection to find the bottom "
             "cell indices"
         )
-        xarray_mask = self._data_collection.get_mask()
+        xarray_mask = self._get_mask()
         geo_data_2d = "depth" not in xarray_mask.dims
         mask = self._build_bitsea_mask(xarray_mask, geo_data_2d)
 
@@ -612,6 +612,27 @@ class BottomCellMap:
         )
         return final_output
 
+    def _get_mask(self) -> "xr.Dataset":
+        """
+        Returns the mask of the first 3D variable of the collection.
+
+        If all the variables are 2D, the mask of the first one is used.
+
+        Returns:
+            A dataset whose only variable is `tmask`. It has a `depth`
+            dimension only if the collection contains a 3D variable.
+        """
+        # All the variables are opened together to ensure that they are
+        # defined on the same grid
+        data = self._data_collection.get_data(chunks={"time": 1})
+        variables = self._data_collection.get_variables()
+        for variable in variables:
+            if "depth" in data[variable].dims:
+                mesh_mask = self._data_collection.get_mesh_mask(variable)
+                return mesh_mask[["tmask"]]
+        mesh_mask = self._data_collection.get_mesh_mask(variables[0])
+        return mesh_mask[["tmask_2d"]].rename({"tmask_2d": "tmask"})
+
     def _build_bitsea_mask(
         self, xarray_mask: "xr.Dataset", geo_data_2d: bool
     ) -> Mask:
@@ -626,7 +647,7 @@ class BottomCellMap:
 
         Args:
             xarray_mask: The mask of the dataset, as returned by
-                `self._data_collection.get_mask()`.
+                `self._get_mask()`.
             geo_data_2d: Whether the underlying `GeoDataCollection` is
                 2D (has no `depth` dimension).
 

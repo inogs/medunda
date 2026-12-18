@@ -1,6 +1,8 @@
 import logging
+import re
 import shutil
 from abc import ABC
+from collections.abc import Iterable
 from collections.abc import Mapping
 from datetime import UTC
 from pathlib import Path
@@ -8,15 +10,23 @@ from typing import Any
 from typing import ClassVar
 from warnings import warn
 
-from medunda.components.data_files import DataFile
+from medunda.components.data_files import NetcdfArchive
+from medunda.components.domain import Domain
 from medunda.components.frequencies import Frequency
+from medunda.components.mesh_masks import DummyMeshMask
+from medunda.components.mesh_masks import MeshMaskAssignment
+from medunda.components.variables import Variable
 from medunda.components.variables import VariableDataset
-from medunda.domains.domain import Domain
 from medunda.providers.provider import Provider
 from medunda.tools.lazy_imports import copernicusmarine
 from medunda.tools.typing import VarName
 
 LOGGER = logging.getLogger(__name__)
+
+# The names of the CMEMS products contain the model that generated the data,
+# e.g. "cmems_mod_med_phy-temp_my_4.2km_P1D-m"
+PRODUCT_MODEL_MASK = re.compile(r"^cmems_mod_[a-z]+_(?P<model>phy|bgc)[-_]")
+MODEL_NAMES = {"phy": "phys", "bgc": "bgc"}
 
 
 MED_PRODUCTS = {
@@ -146,6 +156,34 @@ class CMEMSProvider(Provider, ABC):
 
         return selected_product
 
+    def get_mesh_masks(
+        self, variables: Iterable[VarName], frequency: Frequency
+    ) -> MeshMaskAssignment:
+        """
+        Uses one mask for the physics and one for the biogeochemistry.
+
+        The variables of the same model share the same grid. The 2D variables
+        have their own masks ("phys_2d" and "bgc_2d"), so that they do not
+        depend on which 3D variables are in the collection.
+        """
+        mesh_masks: dict[str, DummyMeshMask] = {}
+        names: dict[VarName, str] = {}
+        for var_name in variables:
+            product = self.search_for_product(var_name, frequency)
+            product_match = PRODUCT_MODEL_MASK.match(product)
+            if product_match is None:
+                raise ValueError(
+                    f'Can not find the model that generated product "{product}"'
+                )
+            mask_name = MODEL_NAMES[product_match.group("model")]
+            if Variable.get_by_name(var_name).is_2d:
+                mask_name += "_2d"
+
+            names[var_name] = mask_name
+            if mask_name not in mesh_masks:
+                mesh_masks[mask_name] = DummyMeshMask(variable=var_name)
+        return MeshMaskAssignment(mesh_masks=mesh_masks, variables=names)
+
     @classmethod
     def create(cls, config_file: Path | None = None) -> "Provider":
         if config_file is not None:
@@ -189,7 +227,7 @@ class CMEMSProvider(Provider, ABC):
         domain: Domain,
         frequency: Frequency,
         main_path: Path,
-        data_files: Mapping[VarName, tuple[DataFile, ...]],
+        data_sources: Mapping[VarName, NetcdfArchive],
     ) -> None:
         """
         Downloads the data for the dataset.
@@ -197,12 +235,12 @@ class CMEMSProvider(Provider, ABC):
         This method downloads all the missing data files for the dataset.
         If a file already exists, it will not be downloaded again.
         """
-        for var_name, files in data_files.items():
+        for var_name, source in data_sources.items():
             LOGGER.debug(
                 'Downloading data for variable "%s": %s files will be '
                 "downloaded",
                 var_name,
-                len(files),
+                len(source.files),
             )
 
             product_id = self.search_for_product(
@@ -214,7 +252,7 @@ class CMEMSProvider(Provider, ABC):
                 product_id,
             )
 
-            for file in files:
+            for file in source.files:
                 # Ensure the path is relative to the main dir
                 if not file.path.is_absolute():
                     file_path = main_path / file.path
